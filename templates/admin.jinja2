@@ -1,0 +1,130 @@
+{# Meta Catalog: sync status, errors reported by Meta and the scheduled feed URL. #}
+<div class="space-y-5" id="metaCatalogAdmin">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-lg font-semibold text-white flex items-center gap-2"><i class="ti ti-building-store"></i> {{ _('Meta catalog') }}</h1>
+            <p class="text-xs text-slate-400 mt-1">{{ _('Products, prices and stock sent to your Facebook and Instagram catalog. Changes are sent as they happen and the whole catalog is checked once a day.') }}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <button type="button" id="mcRun" class="px-3 py-2 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5"><i class="ti ti-send"></i> {{ _('Sync now') }}</button>
+            <button type="button" id="mcSyncAll" class="px-3 py-2 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5"><i class="ti ti-refresh"></i> {{ _('Resync all products') }}</button>
+        </div>
+    </div>
+
+    <div id="mcStatus" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+    <p id="mcNotice" class="text-xs text-slate-300 min-h-[1rem]" role="status"></p>
+
+    <div class="rounded-lg border border-white/10 p-3 space-y-2">
+        <p class="text-xs font-semibold text-slate-200">{{ _('Scheduled feed') }}</p>
+        <p class="text-[11px] text-slate-400">{{ _('Alternative or backup to the API: in Commerce Manager add a data source of type "Scheduled feed" with this URL. Keep it private.') }}</p>
+        <div class="flex gap-2">
+            <input id="mcFeedUrl" type="text" readonly class="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-xs text-slate-300">
+            <button type="button" id="mcCopy" class="px-3 py-1 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5">{{ _('Copy') }}</button>
+        </div>
+    </div>
+
+    <div>
+        <p class="text-xs font-semibold text-slate-200 mb-2">{{ _('Items rejected by Meta') }}</p>
+        <ul id="mcItemErrors" class="text-xs space-y-1"></ul>
+    </div>
+    <div>
+        <p class="text-xs font-semibold text-slate-200 mb-2">{{ _('Sync errors (retried automatically)') }}</p>
+        <ul id="mcQueueErrors" class="text-xs space-y-1"></ul>
+    </div>
+    <div>
+        <p class="text-xs font-semibold text-slate-200 mb-2">{{ _('Recent batches') }}</p>
+        <ul id="mcBatches" class="text-xs space-y-1 text-slate-300"></ul>
+    </div>
+</div>
+<script nonce="{{ script_nonce() }}">
+    (function metaCatalogAdmin() {
+        const API = '/api/v1/plugins/meta_catalog/admin';
+        const T = {
+            api: {{ _('Catalog API') | tojson }},
+            on: {{ _('Configured') | tojson }},
+            off: {{ _('Not configured') | tojson }},
+            items: {{ _('Items in the catalog') | tojson }},
+            queued: {{ _('Products waiting') | tojson }},
+            none: {{ _('None.') | tojson }},
+            product: {{ _('Product') | tojson }},
+            synced: {{ _('Sync: {products} products, {upserts} items sent, {deletes} removed.') | tojson }},
+            queuedAll: {{ _('{count} products queued.') | tojson }},
+            requests: {{ _('{count} changes') | tojson }},
+            errors: {{ _('{count} errors') | tojson }},
+            attempts: {{ _('{count} attempts') | tojson }},
+            copied: {{ _('Copied.') | tojson }},
+            failed: {{ _('Request failed.') | tojson }},
+        };
+        const notice = document.getElementById('mcNotice');
+
+        function tile(label, value) {
+            const box = document.createElement('div');
+            box.className = 'rounded-lg border border-white/10 bg-white/5 p-3';
+            const l = document.createElement('p'); l.className = 'text-[11px] text-slate-400'; l.textContent = label;
+            const v = document.createElement('p'); v.className = 'text-sm font-semibold text-white mt-1'; v.textContent = String(value);
+            box.append(l, v);
+            return box;
+        }
+
+        function list(id, entries, render) {
+            const target = document.getElementById(id);
+            target.replaceChildren();
+            if (!entries.length) {
+                const li = document.createElement('li'); li.className = 'text-slate-500'; li.textContent = T.none;
+                target.append(li);
+                return;
+            }
+            entries.forEach((entry) => {
+                const li = document.createElement('li');
+                li.className = 'rounded border border-white/10 px-2 py-1 break-words';
+                li.textContent = render(entry);
+                target.append(li);
+            });
+        }
+
+        async function call(path, method) {
+            const response = await fetch(API + path, { method: method || 'GET', credentials: 'same-origin' });
+            let data = {};
+            try { data = await response.json(); } catch (e) { data = {}; }
+            if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : T.failed);
+            return data;
+        }
+
+        async function load() {
+            const data = await call('/summary');
+            document.getElementById('mcStatus').replaceChildren(
+                tile(T.api, data.api_ready ? T.on : T.off), tile(T.items, data.items), tile(T.queued, data.queued),
+            );
+            document.getElementById('mcFeedUrl').value = data.feed_url;
+            list('mcItemErrors', data.item_errors, (e) => `${e.retailer_id} (${T.product} ${e.product_id}): ${e.error}`);
+            list('mcQueueErrors', data.queue_errors, (e) => `${T.product} ${e.product_id} (${T.attempts.replace('{count}', e.attempts)}): ${e.error}`);
+            list('mcBatches', data.batches, (b) => `${b.created_at ? new Date(b.created_at).toLocaleString() : ''} · ${b.status} · ${T.requests.replace('{count}', b.requests)} · ${T.errors.replace('{count}', b.errors)}`);
+        }
+
+        async function run(task, message) {
+            notice.textContent = '';
+            try {
+                const result = await task();
+                if (message) notice.textContent = message(result);
+            } catch (error) {
+                notice.textContent = error.message || T.failed;
+            }
+            load().catch((error) => { notice.textContent = error.message || T.failed; });
+        }
+
+        document.getElementById('mcRun').addEventListener('click', () => run(
+            () => call('/run', 'POST'),
+            (r) => r.failed ? r.error : T.synced.replace('{products}', r.products).replace('{upserts}', r.upserts).replace('{deletes}', r.deletes),
+        ));
+        document.getElementById('mcSyncAll').addEventListener('click', () => run(
+            () => call('/sync-all', 'POST'), (r) => T.queuedAll.replace('{count}', r.queued),
+        ));
+        document.getElementById('mcCopy').addEventListener('click', () => {
+            const input = document.getElementById('mcFeedUrl');
+            (navigator.clipboard ? navigator.clipboard.writeText(input.value) : Promise.reject())
+                .then(() => { notice.textContent = T.copied; })
+                .catch(() => { input.select(); });
+        });
+        load().catch((error) => { notice.textContent = error.message || T.failed; });
+    })();
+</script>
