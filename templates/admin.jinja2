@@ -15,6 +15,17 @@
     <p id="mcNotice" class="text-xs text-slate-300 min-h-[1rem]" role="status"></p>
 
     <div class="rounded-lg border border-white/10 p-3 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <p class="text-xs font-semibold text-slate-200">{{ _('Collections (categories)') }}</p>
+                <p class="text-[11px] text-slate-400">{{ _('Select categories to create as WhatsApp / Meta collections. Selecting a parent category includes all its subcategories and locks them to avoid duplicates.') }}</p>
+            </div>
+            <button type="button" id="mcSaveCollections" class="px-3 py-1.5 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5">{{ _('Save collections') }}</button>
+        </div>
+        <div id="mcCollections" class="space-y-1 max-h-64 overflow-y-auto pt-1 text-xs text-slate-300"></div>
+    </div>
+
+    <div class="rounded-lg border border-white/10 p-3 space-y-2">
         <p class="text-xs font-semibold text-slate-200">{{ _('Scheduled feed') }}</p>
         <p class="text-[11px] text-slate-400">{{ _('Alternative or backup to the API: in Commerce Manager add a data source of type "Scheduled feed" with this URL. Keep it private.') }}</p>
         <div class="flex gap-2">
@@ -54,8 +65,11 @@
             attempts: {{ _('{count} attempts') | tojson }},
             copied: {{ _('Copied.') | tojson }},
             failed: {{ _('Request failed.') | tojson }},
+            collectionsSaved: {{ _('Collections saved ({count} created on Meta).') | tojson }},
         };
         const notice = document.getElementById('mcNotice');
+        let treeCategories = [];
+        let selectedCategoryIds = new Set();
 
         function tile(label, value) {
             const box = document.createElement('div');
@@ -82,12 +96,69 @@
             });
         }
 
-        async function call(path, method) {
-            const response = await fetch(API + path, { method: method || 'GET', credentials: 'same-origin' });
+        async function call(path, method, body) {
+            const opts = { method: method || 'GET', credentials: 'same-origin' };
+            if (body !== undefined) {
+                opts.headers = { 'Content-Type': 'application/json' };
+                opts.body = JSON.stringify(body);
+            }
+            const response = await fetch(API + path, opts);
             let data = {};
             try { data = await response.json(); } catch (e) { data = {}; }
             if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : T.failed);
             return data;
+        }
+
+        function renderCollections() {
+            const container = document.getElementById('mcCollections');
+            container.replaceChildren();
+            if (!treeCategories.length) {
+                const p = document.createElement('p');
+                p.className = 'text-slate-500';
+                p.textContent = T.none;
+                container.append(p);
+                return;
+            }
+            const byParent = new Map();
+            treeCategories.forEach((c) => {
+                const key = c.parent_id || 0;
+                if (!byParent.has(key)) byParent.set(key, []);
+                byParent.get(key).push(c);
+            });
+            function appendBranch(parentId, depth, ancestorLocked) {
+                const nodes = byParent.get(parentId) || [];
+                nodes.forEach((cat) => {
+                    const isChecked = !ancestorLocked && selectedCategoryIds.has(cat.id);
+                    const row = document.createElement('label');
+                    row.className = 'flex items-center gap-2 py-0.5 ' + (ancestorLocked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:text-white');
+                    row.style.paddingLeft = (depth * 16) + 'px';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = isChecked;
+                    cb.disabled = ancestorLocked;
+                    cb.className = 'rounded border-white/20 bg-slate-950';
+                    cb.addEventListener('change', () => {
+                        if (cb.checked) {
+                            selectedCategoryIds.add(cat.id);
+                            (function uncheckDescendants(pid) {
+                                (byParent.get(pid) || []).forEach((child) => {
+                                    selectedCategoryIds.delete(child.id);
+                                    uncheckDescendants(child.id);
+                                });
+                            })(cat.id);
+                        } else {
+                            selectedCategoryIds.delete(cat.id);
+                        }
+                        renderCollections();
+                    });
+                    const span = document.createElement('span');
+                    span.textContent = cat.name;
+                    row.append(cb, span);
+                    container.append(row);
+                    appendBranch(cat.id, depth + 1, ancestorLocked || isChecked);
+                });
+            }
+            appendBranch(0, 0, false);
         }
 
         async function load() {
@@ -96,6 +167,9 @@
                 tile(T.api, data.api_ready ? T.on : T.off), tile(T.items, data.items), tile(T.queued, data.queued),
             );
             document.getElementById('mcFeedUrl').value = data.feed_url;
+            treeCategories = data.categories || [];
+            selectedCategoryIds = new Set(data.collection_category_ids || []);
+            renderCollections();
             list('mcItemErrors', data.item_errors, (e) => `${e.retailer_id} (${T.product} ${e.product_id}): ${e.error}`);
             list('mcQueueErrors', data.queue_errors, (e) => `${T.product} ${e.product_id} (${T.attempts.replace('{count}', e.attempts)}): ${e.error}`);
             list('mcBatches', data.batches, (b) => `${b.created_at ? new Date(b.created_at).toLocaleString() : ''} · ${b.status} · ${T.requests.replace('{count}', b.requests)} · ${T.errors.replace('{count}', b.errors)}`);
@@ -112,6 +186,10 @@
             load().catch((error) => { notice.textContent = error.message || T.failed; });
         }
 
+        document.getElementById('mcSaveCollections').addEventListener('click', () => run(
+            () => call('/collections', 'POST', { category_ids: Array.from(selectedCategoryIds) }),
+            (r) => T.collectionsSaved.replace('{count}', r.created || 0),
+        ));
         document.getElementById('mcRun').addEventListener('click', () => run(
             () => call('/run', 'POST'),
             (r) => r.failed ? r.error : T.synced.replace('{products}', r.products).replace('{upserts}', r.upserts).replace('{deletes}', r.deletes),

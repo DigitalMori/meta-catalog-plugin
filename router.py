@@ -3,11 +3,11 @@
 from datetime import datetime, timezone
 import io
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 import urllib.request
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -15,8 +15,14 @@ from app.core.permissions import require_permission
 from app.db.session import get_db
 from app.repositories.settings import SettingsRepository
 from app.plugins.meta_catalog import runtime
-from app.plugins.meta_catalog.config import MetaCatalogConfig
-from app.plugins.meta_catalog.core_adapter import feed_key, feed_key_matches, public_base_url
+from app.plugins.meta_catalog.config import COLLECTION_CATEGORY_IDS_KEY, MetaCatalogConfig
+from app.plugins.meta_catalog.core_adapter import (
+    category_tree,
+    feed_key,
+    feed_key_matches,
+    normalize_collection_ids,
+    public_base_url,
+)
 from app.plugins.meta_catalog.feed import FeedExporter
 from app.plugins.meta_catalog.repository import BatchRepository, CatalogItemRepository, SyncQueueRepository
 
@@ -121,7 +127,28 @@ def admin_summary(config: MetaCatalogConfig = Depends(get_catalog_config), db: S
              "created_at": _iso_utc(b.created_at), "checked_at": _iso_utc(b.checked_at)}
             for b in BatchRepository(db).recent()
         ],
+        "categories": category_tree(db),
+        "collection_category_ids": list(config.collection_category_ids),
     }
+
+
+@router.post("/admin/collections", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])
+def admin_collections(
+    payload: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Save selected categories for Meta Product Sets (Collections) and sync missing ones."""
+    categories = category_tree(db)
+    raw_ids = payload.get("category_ids") or []
+    normalized = normalize_collection_ids(categories, [int(x) for x in raw_ids if str(x).isdigit()])
+    store = SettingsRepository(db).get_settings(1)
+    extra = dict(getattr(store, "extra_settings", None) or {})
+    extra[COLLECTION_CATEGORY_IDS_KEY] = normalized
+    store.extra_settings = extra
+    db.commit()
+    config = MetaCatalogConfig.from_settings(extra)
+    created = runtime.synchronizer().sync_collections() if config.api_ready else 0
+    return {"collection_category_ids": normalized, "created": created}
 
 
 @router.post("/admin/sync-all", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])
