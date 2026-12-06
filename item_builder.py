@@ -10,9 +10,10 @@ import hashlib
 import json
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlparse
 
-from app.core.size_rows import effective_variant_stock
+from app.core.size_rows import dict_rows, effective_variant_stock, is_size_key_name, row_label, to_number
 from app.services.product_discount import discount_of, discounted_price
 
 TITLE_MAX = 200
@@ -66,19 +67,103 @@ def _money(amount: float, currency: str) -> str:
     return f"{amount:.2f} {currency}"
 
 
+def _meta_compatible_image_url(url: str, base_url: str) -> str:
+    """Meta Commerce / WhatsApp rejects WebP images; route them through the plugin's JPEG converter."""
+    if urlparse(url).path.lower().endswith(".webp"):
+        return f"{base_url}/api/v1/plugins/meta_catalog/image?src={quote(url, safe='')}"
+    return url
+
+
 def _images(product: Any, variant: Any, base_url: str) -> List[str]:
-    candidates = [getattr(variant, "image_url", None), *(getattr(variant, "images", None) or []),
-                  getattr(product, "image_url", None), *(getattr(product, "images", None) or [])]
+    variant_candidates = [getattr(variant, "image_url", None), *(getattr(variant, "images", None) or [])]
+    product_candidates = [getattr(product, "image_url", None), *(getattr(product, "images", None) or [])]
     urls: List[str] = []
-    for candidate in candidates:
+    for candidate in variant_candidates:
         url = absolute_url(candidate, base_url)
-        if url and url not in urls:
-            urls.append(url)
+        if url:
+            url = _meta_compatible_image_url(url, base_url)
+            if url not in urls:
+                urls.append(url)
+    if urls:
+        return urls
+    for candidate in product_candidates:
+        url = absolute_url(candidate, base_url)
+        if url:
+            url = _meta_compatible_image_url(url, base_url)
+            if url not in urls:
+                urls.append(url)
     return urls
 
 
 def is_listed(product: Any) -> bool:
     return product is not None and bool(getattr(product, "is_active", False)) and getattr(product, "archived_at", None) is None
+
+
+def _variant_sizes(variant: Any) -> List[Tuple[str, int]]:
+    """Return ``[(size_label, stock), ...]`` from the variant's size rows, or ``[]`` if none."""
+    fallback_stock = max(int(getattr(variant, "stock", 0) or 0), 0)
+    for kv in (getattr(variant, "key_values", None) or []):
+        key_def = getattr(kv, "key_def", None)
+        if key_def is not None and is_size_key_name(key_def.name):
+            rows = dict_rows(kv.value)
+            result: List[Tuple[str, int]] = []
+            for row in rows:
+                label = row_label(row)
+                if not label:
+                    continue
+                row_stock = to_number(row.get("stock"))
+                stock = max(int(row_stock), 0) if row_stock is not None else fallback_stock
+                result.append((label, stock))
+            if result:
+                return result
+    return []
+
+
+def _build_item(
+    product: Any,
+    variant: Any,
+    ctx: CatalogContext,
+    *,
+    retailer_id: str,
+    title: str,
+    stock: int,
+    price: float,
+    sale: float,
+    currency: str,
+    description: str,
+    brand: str,
+    category: Optional[str],
+    images: List[str],
+    several: bool,
+    size: Optional[str] = None,
+) -> Dict[str, Any]:
+    item: Dict[str, Any] = {
+        "id": retailer_id[:100],
+        "item_group_id": str(product.id),
+        "title": title[:TITLE_MAX],
+        "description": description,
+        "availability": "in stock" if stock > 0 else "out of stock",
+        "visibility": "published" if stock > 0 else "hidden",
+        "condition": "new",
+        "price": _money(price, currency),
+        "link": f"{ctx.base_url}/catalog/{product.id}?variant={variant.id}",
+        "image_link": images[0],
+        "brand": brand[:100],
+        "inventory": stock,
+    }
+    if sale < price:
+        item["sale_price"] = _money(sale, currency)
+    if len(images) > 1:
+        item["additional_image_link"] = images[1:1 + MAX_ADDITIONAL_IMAGES]
+    if category:
+        item["product_type"] = category[:750]
+    if size:
+        item["size"] = size[:100]
+    if several and variant.name:
+        item["custom_label_0"] = variant.name[:100]
+        if size:
+            item["color"] = variant.name[:100]
+    return item
 
 
 def build_items(product: Any, ctx: CatalogContext) -> Dict[str, Dict[str, Any]]:
@@ -101,31 +186,30 @@ def build_items(product: Any, ctx: CatalogContext) -> Dict[str, Dict[str, Any]]:
         if price <= 0:
             continue
         sale = discounted_price(price, discount_of(product, variant))
-        stock = max(int(effective_variant_stock(variant)), 0)
-        retailer_id = f"{product.id}-{variant.id}"
-        title = f"{product.name} - {variant.name}" if several and variant.name else product.name
-        item: Dict[str, Any] = {
-            "id": retailer_id,
-            "item_group_id": str(product.id),
-            "title": title[:TITLE_MAX],
-            "description": description,
-            "availability": "in stock" if stock > 0 else "out of stock",
-            "condition": "new",
-            "price": _money(price, currency),
-            "link": f"{ctx.base_url}/catalog/{product.id}?variant={variant.id}",
-            "image_link": images[0],
-            "brand": brand[:100],
-            "inventory": stock,
-        }
-        if sale < price:
-            item["sale_price"] = _money(sale, currency)
-        if len(images) > 1:
-            item["additional_image_link"] = images[1:1 + MAX_ADDITIONAL_IMAGES]
-        if category:
-            item["product_type"] = category[:750]
-        if several and variant.name:
-            item["custom_label_0"] = variant.name[:100]
-        items[retailer_id] = item
+        sizes = _variant_sizes(variant)
+        if sizes:
+            for size_label, stock in sizes:
+                retailer_id = f"{product.id}-{variant.id}-{size_label}"
+                base_title = f"{product.name} - {variant.name}" if several and variant.name else product.name
+                title = f"{base_title} ({size_label})"
+                items[retailer_id[:100]] = _build_item(
+                    product, variant, ctx,
+                    retailer_id=retailer_id, title=title, stock=stock,
+                    price=price, sale=sale, currency=currency,
+                    description=description, brand=brand, category=category,
+                    images=images, several=several, size=size_label,
+                )
+        else:
+            stock = max(int(effective_variant_stock(variant)), 0)
+            retailer_id = f"{product.id}-{variant.id}"
+            title = f"{product.name} - {variant.name}" if several and variant.name else product.name
+            items[retailer_id] = _build_item(
+                product, variant, ctx,
+                retailer_id=retailer_id, title=title, stock=stock,
+                price=price, sale=sale, currency=currency,
+                description=description, brand=brand, category=category,
+                images=images, several=several,
+            )
     return items
 
 

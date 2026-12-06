@@ -1,7 +1,11 @@
 """HTTP adapter of the Meta Catalog plugin, mounted under /api/v1/plugins/meta_catalog."""
 
 from datetime import datetime, timezone
+import io
+from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
+import urllib.request
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -48,6 +52,54 @@ def catalog_feed(key: Optional[str] = Query(None, max_length=128)) -> Response:
         content=FeedExporter(runtime.gateway()).csv(),
         media_type="text/csv; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
+    )
+
+
+def _load_image_bytes(src: str) -> bytes:
+    parsed = urlparse(src)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image URL.")
+    base = public_base_url().rstrip("/")
+    if src.startswith(f"{base}/static/"):
+        static_root = Path("app/static").resolve()
+        rel = parsed.path[len("/static/"):]
+        target = (static_root / rel).resolve()
+        if target.is_relative_to(static_root) and target.is_file():
+            return target.read_bytes()
+    with urllib.request.urlopen(src, timeout=10) as resp:
+        return resp.read()
+
+
+def _to_jpeg(raw: bytes) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(raw)) as img:
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            rgb = bg
+        else:
+            rgb = img.convert("RGB")
+        out = io.BytesIO()
+        rgb.save(out, format="JPEG", quality=90)
+        return out.getvalue()
+
+
+@router.get("/image")
+def catalog_image(src: str = Query(..., max_length=2048)) -> Response:
+    """Convert WebP product images to JPEG on the fly for Meta Commerce / WhatsApp compatibility."""
+    try:
+        raw = _load_image_bytes(src)
+        jpeg = _to_jpeg(raw)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Image conversion failed: {exc}") from exc
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 

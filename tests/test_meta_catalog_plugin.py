@@ -71,8 +71,8 @@ def test_single_variant_item():
     assert item["price"] == "40.00 EUR" and "sale_price" not in item
     assert item["availability"] == "in stock" and item["inventory"] == 3 and item["condition"] == "new"
     assert item["link"] == "https://shop.example/catalog/10?variant=1"
-    assert item["image_link"] == "https://shop.example/static/uploads/lamp.webp"
-    assert item["additional_image_link"] == ["https://shop.example/static/uploads/lamp-2.webp"]
+    assert item["image_link"] == "https://shop.example/api/v1/plugins/meta_catalog/image?src=https%3A%2F%2Fshop.example%2Fstatic%2Fuploads%2Flamp.webp"
+    assert item["additional_image_link"] == ["https://shop.example/api/v1/plugins/meta_catalog/image?src=https%3A%2F%2Fshop.example%2Fstatic%2Fuploads%2Flamp-2.webp"]
     assert item["brand"] == "Lumo" and item["product_type"] == "Lighting"
 
 
@@ -117,7 +117,7 @@ def test_feed_csv_and_formula_injection():
     header, row = rows[0], rows[1]
     record = dict(zip(header, row))
     assert record["id"] == "10-1" and record["title"].startswith("'=")
-    assert record["additional_image_link"] == "https://shop.example/static/uploads/lamp-2.webp"
+    assert record["additional_image_link"] == "https://shop.example/api/v1/plugins/meta_catalog/image?src=https%3A%2F%2Fshop.example%2Fstatic%2Fuploads%2Flamp-2.webp"
 
 
 # ---------- Batch API client ----------
