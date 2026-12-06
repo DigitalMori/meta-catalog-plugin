@@ -141,13 +141,18 @@ class CatalogSynchronizer:
         try:
             specs = collection_specs(categories_fn(uow), config.collection_category_ids)
             existing = {name.lower() for name in client.product_sets()}
-            for spec in specs:
-                if spec["name"].lower() not in existing:
-                    client.create_product_set(spec["name"], {"product_type": {"is_any": spec["paths"]}})
-                    existing.add(spec["name"].lower())
-                    created += 1
         except Exception as exc:
             logger.warning("Meta catalog collection sync skipped: %s", exc)
+            return 0
+        for spec in specs:
+            if spec["name"].lower() in existing:
+                continue
+            try:
+                client.create_product_set(spec["name"], {"product_type": {"is_any": spec["paths"]}})
+                existing.add(spec["name"].lower())
+                created += 1
+            except Exception as exc:
+                logger.warning("Meta catalog collection %r failed: %s", spec["name"], exc)
         return created
 
     # ---- daily reconciliation (catches stock changes that emit no event, e.g. goods received) ----
