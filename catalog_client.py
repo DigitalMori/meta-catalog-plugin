@@ -31,9 +31,11 @@ class ICatalogClient(Protocol):
 
     def batch_status(self, handle: str) -> BatchStatus: ...
 
-    def product_sets(self) -> List[str]: ...
+    def product_sets(self) -> List[Dict[str, str]]: ...
 
     def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None: ...
+
+    def delete_product_set(self, set_id: str) -> None: ...
 
 
 class CatalogBatchClient:
@@ -82,12 +84,26 @@ class CatalogBatchClient:
             errors=errors,
         )
 
-    def product_sets(self) -> List[str]:
-        """Return existing Product Set names in the Meta catalog."""
-        data = self._call("GET", "product_sets", params={"fields": "name", "limit": 200}).get("data") or []
-        return [str(entry.get("name") or "").strip() for entry in data if isinstance(entry, dict) and entry.get("name")]
+    def product_sets(self) -> List[Dict[str, str]]:
+        """Return existing ``[{id, name}]`` Product Sets in the Meta catalog."""
+        data = self._call("GET", "product_sets", params={"fields": "id,name", "limit": 200}).get("data") or []
+        return [
+            {"id": str(entry["id"]), "name": str(entry.get("name") or "").strip()}
+            for entry in data if isinstance(entry, dict) and entry.get("id") and entry.get("name")
+        ]
 
     def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None:
         """Create a dynamic Product Set (WhatsApp Collection) filtered by ``filter_rule``."""
         import json
         self._call("POST", "product_sets", json={"name": name, "filter": json.dumps(filter_rule)})
+
+    def delete_product_set(self, set_id: str) -> None:
+        """Delete a Product Set by its Meta ID."""
+        try:
+            response = self._client.request(
+                "DELETE", f"{self._base}/{set_id}", headers=self._headers, timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise CatalogApiError(f"Catalog API unreachable: {exc.__class__.__name__}", retryable=True) from exc
+        if response.status_code >= 400:
+            raise CatalogApiError(f"HTTP {response.status_code} deleting product set {set_id}", retryable=response.status_code >= 500)

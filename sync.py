@@ -133,23 +133,40 @@ class CatalogSynchronizer:
             return self._sync_collections(uow, self._client_factory(config), config)
 
     def _sync_collections(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> int:
-        """Ensure each selected category has a matching dynamic Product Set (WhatsApp Collection) on Meta."""
+        """Sync Meta Product Sets with the selected store categories (creates missing, deletes unselected)."""
         categories_fn = getattr(self._gateway, "categories", None)
-        if not callable(categories_fn) or not config.collection_category_ids:
+        if not callable(categories_fn):
             return 0
         created = 0
         try:
-            specs = collection_specs(categories_fn(uow), config.collection_category_ids)
-            existing = {name.lower() for name in client.product_sets()}
+            all_cats = categories_fn(uow)
+            specs = collection_specs(all_cats, config.collection_category_ids)
+            existing = {ps["name"].lower(): ps["id"] for ps in client.product_sets()}
         except Exception as exc:
             logger.warning("Meta catalog collection sync skipped: %s", exc)
             return 0
+
+        desired_names = {spec["name"].lower() for spec in specs}
+        managed_names = {
+            name.lower()
+            for c in all_cats
+            for name in (c["name"], c["path"].replace(" > ", " - "))
+            if name
+        }
+        for name_lower, set_id in list(existing.items()):
+            if name_lower in managed_names and name_lower not in desired_names:
+                try:
+                    client.delete_product_set(set_id)
+                    existing.pop(name_lower, None)
+                except Exception as exc:
+                    logger.warning("Meta catalog collection delete %r failed: %s", name_lower, exc)
+
         for spec in specs:
             if spec["name"].lower() in existing:
                 continue
             try:
                 client.create_product_set(spec["name"], {"product_type": {"is_any": spec["paths"]}})
-                existing.add(spec["name"].lower())
+                existing[spec["name"].lower()] = ""
                 created += 1
             except Exception as exc:
                 logger.warning("Meta catalog collection %r failed: %s", spec["name"], exc)
