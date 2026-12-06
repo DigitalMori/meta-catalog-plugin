@@ -106,7 +106,7 @@ def collection_specs(categories: List[Dict[str, Any]], selected_ids: Iterable[in
     specs: List[Dict[str, Any]] = []
     for cid in normalize_collection_ids(categories, selected_ids):
         cat = by_id[cid]
-        specs.append({"id": cid, "name": cat["name"], "paths": _descendant_paths(cid)})
+        specs.append({"id": cid, "name": cat["path"].replace(" > ", " - "), "paths": _descendant_paths(cid)})
     return specs
 
 
