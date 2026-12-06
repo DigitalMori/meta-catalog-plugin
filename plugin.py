@@ -30,7 +30,7 @@ class MetaCatalogPlugin(BasePlugin):
 
     id = "meta_catalog"
     name = "Meta Catalog"
-    version = "1.0.6"
+    version = "1.0.7"
     description = "Keeps your Facebook and Instagram product catalog in sync: prices, stock and images."
     author = "ZenShop Team"
 

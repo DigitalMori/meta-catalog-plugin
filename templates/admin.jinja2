@@ -22,7 +22,7 @@
             </div>
             <button type="button" id="mcSaveCollections" class="px-3 py-1.5 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5">{{ _('Save collections') }}</button>
         </div>
-        <div id="mcCollections" class="space-y-1 max-h-64 overflow-y-auto pt-1 text-xs text-slate-300"></div>
+        <div id="mcCollections" class="space-y-1.5 max-h-96 overflow-y-auto pt-1 text-xs text-slate-300"></div>
     </div>
 
     <div class="rounded-lg border border-white/10 p-3 space-y-2">
@@ -66,10 +66,12 @@
             copied: {{ _('Copied.') | tojson }},
             failed: {{ _('Request failed.') | tojson }},
             collectionsSaved: {{ _('Collections saved ({count} created on Meta).') | tojson }},
+            includedInParent: {{ _('Included in parent') | tojson }},
         };
         const notice = document.getElementById('mcNotice');
         let treeCategories = [];
         let selectedCategoryIds = new Set();
+        const collapsedIds = new Set();
 
         function tile(label, value) {
             const box = document.createElement('div');
@@ -125,13 +127,41 @@
                 if (!byParent.has(key)) byParent.set(key, []);
                 byParent.get(key).push(c);
             });
-            function appendBranch(parentId, depth, ancestorLocked) {
+            function appendBranch(parentEl, parentId, ancestorLocked) {
                 const nodes = byParent.get(parentId) || [];
                 nodes.forEach((cat) => {
+                    const kids = byParent.get(cat.id) || [];
+                    const hasKids = kids.length > 0;
+                    const isCollapsed = collapsedIds.has(cat.id);
                     const isChecked = !ancestorLocked && selectedCategoryIds.has(cat.id);
-                    const row = document.createElement('label');
-                    row.className = 'flex items-center gap-2 py-0.5 ' + (ancestorLocked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:text-white');
-                    row.style.paddingLeft = (depth * 16) + 'px';
+
+                    const item = document.createElement('div');
+                    const row = document.createElement('div');
+                    row.className = 'flex items-center justify-between gap-2 rounded-md border border-white/10 bg-white/[0.02] px-2.5 py-1.5 ' +
+                        (ancestorLocked ? 'opacity-50' : 'hover:border-white/20');
+
+                    const left = document.createElement('div');
+                    left.className = 'flex items-center gap-2 min-w-0';
+
+                    if (hasKids) {
+                        const toggleBtn = document.createElement('button');
+                        toggleBtn.type = 'button';
+                        toggleBtn.className = 'text-slate-400 hover:text-white p-0.5';
+                        toggleBtn.innerHTML = `<i class="ti ${isCollapsed ? 'ti-chevron-right' : 'ti-chevron-down'} text-xs"></i>`;
+                        toggleBtn.addEventListener('click', () => {
+                            if (collapsedIds.has(cat.id)) collapsedIds.delete(cat.id);
+                            else collapsedIds.add(cat.id);
+                            renderCollections();
+                        });
+                        left.append(toggleBtn);
+                    } else {
+                        const spacer = document.createElement('span');
+                        spacer.className = 'w-4 inline-block';
+                        left.append(spacer);
+                    }
+
+                    const label = document.createElement('label');
+                    label.className = 'flex items-center gap-2 min-w-0 ' + (ancestorLocked ? 'cursor-not-allowed' : 'cursor-pointer');
                     const cb = document.createElement('input');
                     cb.type = 'checkbox';
                     cb.checked = isChecked;
@@ -151,14 +181,33 @@
                         }
                         renderCollections();
                     });
+                    const icon = document.createElement('i');
+                    icon.className = 'ti ' + (hasKids ? 'ti-folder text-slate-400' : 'ti-tag text-slate-500') + ' text-xs';
                     const span = document.createElement('span');
+                    span.className = 'truncate ' + (isChecked ? 'text-white font-medium' : 'text-slate-300');
                     span.textContent = cat.name;
-                    row.append(cb, span);
-                    container.append(row);
-                    appendBranch(cat.id, depth + 1, ancestorLocked || isChecked);
+                    label.append(cb, icon, span);
+                    left.append(label);
+                    row.append(left);
+
+                    if (ancestorLocked) {
+                        const badge = document.createElement('span');
+                        badge.className = 'text-[10px] text-slate-400 shrink-0';
+                        badge.textContent = T.includedInParent;
+                        row.append(badge);
+                    }
+                    item.append(row);
+
+                    if (hasKids && !isCollapsed) {
+                        const kidsWrap = document.createElement('div');
+                        kidsWrap.className = 'ml-4 pl-3 border-l border-white/10 space-y-1.5 mt-1.5';
+                        appendBranch(kidsWrap, cat.id, ancestorLocked || isChecked);
+                        item.append(kidsWrap);
+                    }
+                    parentEl.append(item);
                 });
             }
-            appendBranch(0, 0, false);
+            appendBranch(container, 0, false);
         }
 
         async function load() {
