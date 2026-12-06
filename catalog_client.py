@@ -31,6 +31,10 @@ class ICatalogClient(Protocol):
 
     def batch_status(self, handle: str) -> BatchStatus: ...
 
+    def product_sets(self) -> List[str]: ...
+
+    def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None: ...
+
 
 class CatalogBatchClient:
     def __init__(self, config: MetaCatalogConfig, http: Optional[httpx.Client] = None):
@@ -77,3 +81,13 @@ class CatalogBatchClient:
             errors_count=int(entry.get("errors_total_count") or len(errors)),
             errors=errors,
         )
+
+    def product_sets(self) -> List[str]:
+        """Return existing Product Set names in the Meta catalog."""
+        data = self._call("GET", "product_sets", params={"fields": "name", "limit": 200}).get("data") or []
+        return [str(entry.get("name") or "").strip() for entry in data if isinstance(entry, dict) and entry.get("name")]
+
+    def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None:
+        """Create a dynamic Product Set (WhatsApp Collection) filtered by ``filter_rule``."""
+        import json
+        self._call("POST", "product_sets", json={"name": name, "filter": json.dumps(filter_rule)})

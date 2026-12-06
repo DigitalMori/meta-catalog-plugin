@@ -63,6 +63,17 @@ def absolute_url(url: Any, base_url: str) -> Optional[str]:
     return None  # data: URIs, relative paths and empty values are not usable by Meta
 
 
+def _category_path(category: Any) -> Optional[str]:
+    parts: List[str] = []
+    seen = set()
+    cur = category
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = str(getattr(cur, "name", None) or "").strip()
+        if name:
+            parts.append(name)
+        cur = getattr(cur, "parent", None)
+    return " > ".join(reversed(parts)) if parts else None
 def _money(amount: float, currency: str) -> str:
     return f"{amount:.2f} {currency}"
 
@@ -173,7 +184,7 @@ def build_items(product: Any, ctx: CatalogContext) -> Dict[str, Dict[str, Any]]:
     several = len(variants) > 1
     description = plain_text(getattr(product, "description", None))[:DESCRIPTION_MAX] or product.name
     brand = getattr(getattr(product, "brand", None), "name", None) or ctx.store_name or "ZenShop"
-    category = getattr(getattr(product, "category", None), "name", None)
+    category = _category_path(getattr(product, "category", None))
     currency = (ctx.currency or "EUR").upper()
 
     items: Dict[str, Dict[str, Any]] = {}

@@ -116,13 +116,27 @@ class CatalogSynchronizer:
             if not config.api_ready:
                 return None
             client = self._client_factory(config)
-            self._schedule_full_sync(uow)
+            self._schedule_full_sync(uow, client)
             stats = self._sync_due(uow, client, self._gateway.context(uow), limit)
             self._check_batches(uow, client)
             return stats
 
+    def _sync_collections(self, uow: Any, client: ICatalogClient) -> None:
+        """Ensure each store category has a matching dynamic Product Set (WhatsApp Collection) on Meta."""
+        category_names_fn = getattr(self._gateway, "category_names", None)
+        if not callable(category_names_fn):
+            return
+        try:
+            existing = {name.lower() for name in client.product_sets()}
+            for name in category_names_fn(uow):
+                if name.lower() not in existing:
+                    client.create_product_set(name, {"product_type": {"i_contains": name}})
+                    existing.add(name.lower())
+        except Exception as exc:
+            logger.warning("Meta catalog collection sync skipped: %s", exc)
+
     # ---- daily reconciliation (catches stock changes that emit no event, e.g. goods received) ----
-    def _schedule_full_sync(self, uow: Any) -> None:
+    def _schedule_full_sync(self, uow: Any, client: ICatalogClient) -> None:
         state = StateRepository(uow.session)
         now = self._clock()
         last = state.get(FULL_SYNC_KEY)
@@ -133,6 +147,7 @@ class CatalogSynchronizer:
         if due:
             ids = set(self._gateway.all_product_ids(uow)) | set(CatalogItemRepository(uow.session).product_ids())
             SyncQueueRepository(uow.session).request(ids, now=now)
+            self._sync_collections(uow, client)
             state.set(FULL_SYNC_KEY, now.isoformat())
             uow.commit()
 

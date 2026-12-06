@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.core.exceptions import EntityNotFoundError
 from app.core.security import derive_cryptographic_key
 from app.core.uow import SqlAlchemyUnitOfWork
-from app.db.models import ProductORM
+from app.db.models import CategoryORM, ProductORM
 from app.plugins.meta_catalog.config import MetaCatalogConfig
 from app.plugins.meta_catalog.item_builder import CatalogContext
 
@@ -56,6 +56,10 @@ class CoreCatalogGateway:
 
     def all_product_ids(self, uow: Any) -> List[int]:
         return [pid for (pid,) in uow.session.query(ProductORM.id).order_by(ProductORM.id).all()]
+
+    def category_names(self, uow: Any) -> List[str]:
+        rows = uow.session.query(CategoryORM.name).order_by(CategoryORM.name).all()
+        return [str(name).strip() for (name,) in rows if name and str(name).strip()]
 
     def order_product_ids(self, uow: Any, order_id: int) -> List[int]:
         try:
