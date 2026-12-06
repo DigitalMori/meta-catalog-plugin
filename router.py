@@ -133,8 +133,20 @@ def admin_sync_all(config: MetaCatalogConfig = Depends(get_catalog_config)) -> D
 
 @router.post("/admin/run", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])
 def admin_run() -> Dict[str, Any]:
-    """One synchronous sync pass, to see the outcome right away."""
-    stats = runtime.synchronizer().run()
-    if stats is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Set the catalog ID and the access token first.")
-    return {"products": stats.products, "upserts": stats.upserts, "deletes": stats.deletes, "failed": stats.failed, "error": stats.error}
+    """Drain due items synchronously so manual Sync All + Run processes the full queue."""
+    synchronizer = runtime.synchronizer()
+    total = {"products": 0, "upserts": 0, "deletes": 0, "failed": 0, "error": None}
+    for _ in range(50):
+        stats = synchronizer.run()
+        if stats is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Set the catalog ID and the access token first.")
+        total["products"] += stats.products
+        total["upserts"] += stats.upserts
+        total["deletes"] += stats.deletes
+        total["failed"] += stats.failed
+        if stats.error:
+            total["error"] = stats.error
+            break
+        if stats.products == 0:
+            break
+    return total

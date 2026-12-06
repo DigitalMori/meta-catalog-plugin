@@ -153,8 +153,7 @@ def _build_item(
     }
     if sale < price:
         item["sale_price"] = _money(sale, currency)
-    if len(images) > 1:
-        item["additional_image_link"] = images[1:1 + MAX_ADDITIONAL_IMAGES]
+    item["additional_image_link"] = images[1:1 + MAX_ADDITIONAL_IMAGES]
     if category:
         item["product_type"] = category[:750]
     if size:
