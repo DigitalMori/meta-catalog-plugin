@@ -147,8 +147,8 @@ def admin_collections(
     store.extra_settings = extra
     db.commit()
     config = MetaCatalogConfig.from_settings(extra)
-    created = runtime.synchronizer().sync_collections() if config.api_ready else 0
-    return {"collection_category_ids": normalized, "created": created}
+    result = runtime.synchronizer().sync_collections() if config.api_ready else {"created": 0, "deleted": 0, "errors": []}
+    return {"collection_category_ids": normalized, **result}
 
 
 @router.post("/admin/sync-all", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])

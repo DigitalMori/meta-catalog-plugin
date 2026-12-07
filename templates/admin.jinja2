@@ -237,7 +237,7 @@
 
         document.getElementById('mcSaveCollections').addEventListener('click', () => run(
             () => call('/collections', 'POST', { category_ids: Array.from(selectedCategoryIds) }),
-            (r) => T.collectionsSaved.replace('{count}', r.created || 0),
+            (r) => (r.errors && r.errors.length ? r.errors[0] : T.collectionsSaved.replace('{count}', `${r.created || 0} / -${r.deleted || 0}`)),
         ));
         document.getElementById('mcRun').addEventListener('click', () => run(
             () => call('/run', 'POST'),

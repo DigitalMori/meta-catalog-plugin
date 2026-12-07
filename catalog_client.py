@@ -107,4 +107,7 @@ class CatalogBatchClient:
         except httpx.HTTPError as exc:
             raise CatalogApiError(f"Catalog API unreachable: {exc.__class__.__name__}", retryable=True) from exc
         if response.status_code >= 400:
-            raise CatalogApiError(f"HTTP {response.status_code} deleting product set {set_id}", retryable=response.status_code >= 500)
+            raise CatalogApiError(
+                f"HTTP {response.status_code} deleting product set {set_id}: {response.text[:200]}",
+                retryable=response.status_code >= 500,
+            )

@@ -122,29 +122,29 @@ class CatalogSynchronizer:
             self._check_batches(uow, client)
             return stats
 
-    def sync_collections(self) -> int:
-        """Create any missing Meta Product Sets for the selected store categories; returns count created."""
+    def sync_collections(self) -> Dict[str, Any]:
+        """Create missing and delete unselected Meta Product Sets; returns ``{created, deleted, errors}``."""
         with self._gateway.unit_of_work() as uow:
             if not self._gateway.enabled(uow):
-                return 0
+                return {"created": 0, "deleted": 0, "errors": []}
             config = self._gateway.config(uow)
             if not config.api_ready:
-                return 0
+                return {"created": 0, "deleted": 0, "errors": []}
             return self._sync_collections(uow, self._client_factory(config), config)
 
-    def _sync_collections(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> int:
+    def _sync_collections(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> Dict[str, Any]:
         """Sync Meta Product Sets with the selected store categories (creates missing, deletes unselected)."""
         categories_fn = getattr(self._gateway, "categories", None)
         if not callable(categories_fn):
-            return 0
-        created = 0
+            return {"created": 0, "deleted": 0, "errors": []}
+        created, deleted, errors = 0, 0, []
         try:
             all_cats = categories_fn(uow)
             specs = collection_specs(all_cats, config.collection_category_ids)
             existing = {ps["name"].lower(): ps["id"] for ps in client.product_sets()}
         except Exception as exc:
             logger.warning("Meta catalog collection sync skipped: %s", exc)
-            return 0
+            return {"created": 0, "deleted": 0, "errors": [str(exc)]}
 
         desired_names = {spec["name"].lower() for spec in specs}
         managed_names = {
@@ -158,8 +158,10 @@ class CatalogSynchronizer:
                 try:
                     client.delete_product_set(set_id)
                     existing.pop(name_lower, None)
+                    deleted += 1
                 except Exception as exc:
                     logger.warning("Meta catalog collection delete %r failed: %s", name_lower, exc)
+                    errors.append(f"delete {name_lower}: {exc}")
 
         for spec in specs:
             if spec["name"].lower() in existing:
@@ -170,7 +172,8 @@ class CatalogSynchronizer:
                 created += 1
             except Exception as exc:
                 logger.warning("Meta catalog collection %r failed: %s", spec["name"], exc)
-        return created
+                errors.append(f"create {spec['name']}: {exc}")
+        return {"created": created, "deleted": deleted, "errors": errors}
 
     # ---- daily reconciliation (catches stock changes that emit no event, e.g. goods received) ----
     def _schedule_full_sync(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> None:
