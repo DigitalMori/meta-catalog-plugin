@@ -99,11 +99,10 @@ class CatalogBatchClient:
 
     def delete_product_set(self, set_id: str) -> None:
         """Delete a Product Set by its Meta ID (endpoint is ``/{version}/{set_id}``, not under ``/{catalog_id}``)."""
-        root = self._base.rsplit("/", 1)[0]
+        url = f"{GRAPH_BASE_URL}/{self._config.graph_version}/{set_id}"
+        headers = {"Authorization": f"Bearer {self._config.access_token}"}
         try:
-            response = self._client.request(
-                "DELETE", f"{root}/{set_id}", headers=self._headers, timeout=self._timeout,
-            )
+            response = self._http.request("DELETE", url, headers=headers)
         except httpx.HTTPError as exc:
             raise CatalogApiError(f"Catalog API unreachable: {exc.__class__.__name__}", retryable=True) from exc
         if response.status_code >= 400:
