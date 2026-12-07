@@ -225,12 +225,16 @@
         }
 
         async function run(task, message) {
+            const buttons = ['mcSaveCollections', 'mcRun', 'mcSyncAll'].map((id) => document.getElementById(id));
+            buttons.forEach((b) => { if (b) b.disabled = true; });
             notice.textContent = '';
             try {
                 const result = await task();
                 if (message) notice.textContent = message(result);
             } catch (error) {
                 notice.textContent = error.message || T.failed;
+            } finally {
+                buttons.forEach((b) => { if (b) b.disabled = false; });
             }
             load().catch((error) => { notice.textContent = error.message || T.failed; });
         }

@@ -141,7 +141,9 @@ class CatalogSynchronizer:
         try:
             all_cats = categories_fn(uow)
             specs = collection_specs(all_cats, config.collection_category_ids)
-            existing = {ps["name"].lower(): ps["id"] for ps in client.product_sets()}
+            existing_all: Dict[str, List[str]] = {}
+            for ps in client.product_sets():
+                existing_all.setdefault(ps["name"].lower(), []).append(ps["id"])
         except Exception as exc:
             logger.warning("Meta catalog collection sync skipped: %s", exc)
             return {"created": 0, "deleted": 0, "errors": [str(exc)]}
@@ -153,22 +155,28 @@ class CatalogSynchronizer:
             for name in (c["name"], c["path"].replace(" > ", " - "))
             if name
         }
-        for name_lower, set_id in list(existing.items()):
-            if name_lower in managed_names and name_lower not in desired_names:
+        for name_lower, set_ids in list(existing_all.items()):
+            to_delete = (
+                set_ids if (name_lower in managed_names and name_lower not in desired_names)
+                else set_ids[1:] if (name_lower in desired_names and len(set_ids) > 1)
+                else []
+            )
+            for set_id in to_delete:
                 try:
                     client.delete_product_set(set_id)
-                    existing.pop(name_lower, None)
                     deleted += 1
                 except Exception as exc:
                     logger.warning("Meta catalog collection delete %r failed: %s", name_lower, exc)
                     errors.append(f"delete {name_lower}: {exc}")
+            if name_lower in managed_names and name_lower not in desired_names:
+                existing_all.pop(name_lower, None)
 
         for spec in specs:
-            if spec["name"].lower() in existing:
+            if spec["name"].lower() in existing_all:
                 continue
             try:
                 client.create_product_set(spec["name"], {"product_type": {"is_any": spec["paths"]}})
-                existing[spec["name"].lower()] = ""
+                existing_all[spec["name"].lower()] = [""]
                 created += 1
             except Exception as exc:
                 logger.warning("Meta catalog collection %r failed: %s", spec["name"], exc)
