@@ -13,6 +13,7 @@ from typing import Any, Callable, ContextManager, Dict, Iterable, List, Optional
 from app.core.utils import utc_now
 from app.plugins.meta_catalog.catalog_client import MAX_REQUESTS_PER_CALL, CatalogApiError, ICatalogClient
 from app.plugins.meta_catalog.config import MetaCatalogConfig
+from app.plugins.meta_catalog.core_adapter import collection_specs
 from app.plugins.meta_catalog.item_builder import CatalogContext, build_items, content_hash
 from app.plugins.meta_catalog.repository import (
     BatchRepository,
@@ -116,13 +117,74 @@ class CatalogSynchronizer:
             if not config.api_ready:
                 return None
             client = self._client_factory(config)
-            self._schedule_full_sync(uow)
+            self._schedule_full_sync(uow, client, config)
             stats = self._sync_due(uow, client, self._gateway.context(uow), limit)
             self._check_batches(uow, client)
             return stats
 
+    def sync_collections(self) -> Dict[str, Any]:
+        """Create missing and delete unselected Meta Product Sets; returns ``{created, deleted, errors}``."""
+        with self._gateway.unit_of_work() as uow:
+            if not self._gateway.enabled(uow):
+                return {"created": 0, "deleted": 0, "errors": []}
+            config = self._gateway.config(uow)
+            if not config.api_ready:
+                return {"created": 0, "deleted": 0, "errors": []}
+            return self._sync_collections(uow, self._client_factory(config), config)
+
+    def _sync_collections(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> Dict[str, Any]:
+        """Sync Meta Product Sets with the selected store categories (creates missing, deletes unselected)."""
+        categories_fn = getattr(self._gateway, "categories", None)
+        if not callable(categories_fn):
+            return {"created": 0, "deleted": 0, "errors": []}
+        created, deleted, errors = 0, 0, []
+        try:
+            all_cats = categories_fn(uow)
+            specs = collection_specs(all_cats, config.collection_category_ids)
+            existing_all: Dict[str, List[str]] = {}
+            for ps in client.product_sets():
+                existing_all.setdefault(ps["name"].lower(), []).append(ps["id"])
+        except Exception as exc:
+            logger.warning("Meta catalog collection sync skipped: %s", exc)
+            return {"created": 0, "deleted": 0, "errors": [str(exc)]}
+
+        desired_names = {spec["name"].lower() for spec in specs}
+        managed_names = {
+            name.lower()
+            for c in all_cats
+            for name in (c["name"], c["path"].replace(" > ", " - "))
+            if name
+        }
+        for name_lower, set_ids in list(existing_all.items()):
+            to_delete = (
+                set_ids if (name_lower in managed_names and name_lower not in desired_names)
+                else set_ids[1:] if (name_lower in desired_names and len(set_ids) > 1)
+                else []
+            )
+            for set_id in to_delete:
+                try:
+                    client.delete_product_set(set_id)
+                    deleted += 1
+                except Exception as exc:
+                    logger.warning("Meta catalog collection delete %r failed: %s", name_lower, exc)
+                    errors.append(f"delete {name_lower}: {exc}")
+            if name_lower in managed_names and name_lower not in desired_names:
+                existing_all.pop(name_lower, None)
+
+        for spec in specs:
+            if spec["name"].lower() in existing_all:
+                continue
+            try:
+                client.create_product_set(spec["name"], {"product_type": {"is_any": spec["paths"]}})
+                existing_all[spec["name"].lower()] = [""]
+                created += 1
+            except Exception as exc:
+                logger.warning("Meta catalog collection %r failed: %s", spec["name"], exc)
+                errors.append(f"create {spec['name']}: {exc}")
+        return {"created": created, "deleted": deleted, "errors": errors}
+
     # ---- daily reconciliation (catches stock changes that emit no event, e.g. goods received) ----
-    def _schedule_full_sync(self, uow: Any) -> None:
+    def _schedule_full_sync(self, uow: Any, client: ICatalogClient, config: MetaCatalogConfig) -> None:
         state = StateRepository(uow.session)
         now = self._clock()
         last = state.get(FULL_SYNC_KEY)
@@ -133,6 +195,7 @@ class CatalogSynchronizer:
         if due:
             ids = set(self._gateway.all_product_ids(uow)) | set(CatalogItemRepository(uow.session).product_ids())
             SyncQueueRepository(uow.session).request(ids, now=now)
+            self._sync_collections(uow, client, config)
             state.set(FULL_SYNC_KEY, now.isoformat())
             uow.commit()
 

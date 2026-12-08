@@ -31,6 +31,12 @@ class ICatalogClient(Protocol):
 
     def batch_status(self, handle: str) -> BatchStatus: ...
 
+    def product_sets(self) -> List[Dict[str, str]]: ...
+
+    def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None: ...
+
+    def delete_product_set(self, set_id: str) -> None: ...
+
 
 class CatalogBatchClient:
     def __init__(self, config: MetaCatalogConfig, http: Optional[httpx.Client] = None):
@@ -77,3 +83,30 @@ class CatalogBatchClient:
             errors_count=int(entry.get("errors_total_count") or len(errors)),
             errors=errors,
         )
+
+    def product_sets(self) -> List[Dict[str, str]]:
+        """Return existing ``[{id, name}]`` Product Sets in the Meta catalog."""
+        data = self._call("GET", "product_sets", params={"fields": "id,name", "limit": 200}).get("data") or []
+        return [
+            {"id": str(entry["id"]), "name": str(entry.get("name") or "").strip()}
+            for entry in data if isinstance(entry, dict) and entry.get("id") and entry.get("name")
+        ]
+
+    def create_product_set(self, name: str, filter_rule: Dict[str, Any]) -> None:
+        """Create a dynamic Product Set (WhatsApp Collection) filtered by ``filter_rule``."""
+        import json
+        self._call("POST", "product_sets", json={"name": name, "filter": json.dumps(filter_rule)})
+
+    def delete_product_set(self, set_id: str) -> None:
+        """Delete a Product Set by its Meta ID (endpoint is ``/{version}/{set_id}``, not under ``/{catalog_id}``)."""
+        url = f"{GRAPH_BASE_URL}/{self._config.graph_version}/{set_id}"
+        headers = {"Authorization": f"Bearer {self._config.access_token}"}
+        try:
+            response = self._http.request("DELETE", url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise CatalogApiError(f"Catalog API unreachable: {exc.__class__.__name__}", retryable=True) from exc
+        if response.status_code >= 400:
+            raise CatalogApiError(
+                f"HTTP {response.status_code} deleting product set {set_id}: {response.text[:200]}",
+                retryable=response.status_code >= 500,
+            )
