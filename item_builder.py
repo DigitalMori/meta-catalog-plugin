@@ -152,9 +152,10 @@ def _build_item(
     several: bool,
     size: Optional[str] = None,
 ) -> Dict[str, Any]:
+    group_id = f"{product.id}-{variant.id}" if (several and variant.name) else str(product.id)
     item: Dict[str, Any] = {
         "id": retailer_id[:100],
-        "item_group_id": str(product.id),
+        "item_group_id": group_id,
         "title": title[:TITLE_MAX],
         "description": description,
         "availability": "in stock" if stock > 0 else "out of stock",
