@@ -401,3 +401,83 @@ def test_subscription_is_idempotent():
     MetaCatalogPlugin()
     for name in ("order.created", "order.status_changed"):
         assert event_bus._subscribers.get(name, []).count(runtime.requester().order) == 1
+
+
+# ---- image converter: signed URLs only, no SSRF, bounded ------------------------------------------------------
+
+from app.plugins.meta_catalog.core_adapter import image_signature
+from app.plugins.meta_catalog.image_fetch import (
+    MAX_IMAGE_BYTES, ImageRejected, assert_public_http_url, fetch_remote_image, to_jpeg,
+)
+
+
+def _png(size=(4, 4)) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", size, (200, 10, 10)).save(out, format="PNG")
+    return out.getvalue()
+
+
+def test_image_urls_are_signed_by_the_plugin():
+    ctx = CatalogContext(base_url="https://shop.example", currency="eur", store_name="Zen Store", image_signer=image_signature)
+    link = build_items(_product(), ctx)["10-1"]["image_link"]
+    src = "https://shop.example/static/uploads/lamp.webp"
+    assert link.endswith(f"&sig={image_signature(src)}")
+
+
+def test_image_endpoint_refuses_unsigned_and_forged_sources():
+    client = TestClient(app)
+    src = "http://169.254.169.254/latest/meta-data/"
+    assert client.get("/api/v1/plugins/meta_catalog/image", params={"src": src}).status_code == 404
+    assert client.get("/api/v1/plugins/meta_catalog/image", params={"src": src, "sig": "0" * 32}).status_code == 404
+    assert client.get("/api/v1/plugins/meta_catalog/image", params={"src": src, "sig": "é"}).status_code == 404
+
+
+def test_image_endpoint_does_not_leak_errors_even_when_signed(monkeypatch):
+    client = TestClient(app)
+    src = "http://127.0.0.1:8000/secret.png"
+    response = client.get("/api/v1/plugins/meta_catalog/image", params={"src": src, "sig": image_signature(src)})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Image conversion failed."
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1/x.png", "http://localhost/x.png", "http://169.254.169.254/x", "http://[::1]/x",
+    "ftp://example.com/x.png", "file:///etc/passwd", "https://user:pw@example.com/x.png",
+])
+def test_non_public_or_non_http_urls_are_rejected(url):
+    with pytest.raises(ImageRejected):
+        assert_public_http_url(url, resolver=lambda host: ["93.184.216.34"])
+
+
+def test_host_resolving_to_a_private_address_is_rejected():
+    with pytest.raises(ImageRejected):
+        assert_public_http_url("https://cdn.example/x.png", resolver=lambda host: ["10.0.0.5"])
+
+
+def test_remote_fetch_refuses_redirects_and_oversized_bodies():
+    public = lambda host: ["93.184.216.34"]
+    redirect = httpx.MockTransport(lambda request: httpx.Response(302, headers={"Location": "http://127.0.0.1/"}))
+    with pytest.raises(ImageRejected):
+        fetch_remote_image("https://cdn.example/x.png", transport=redirect, resolver=public)
+    big = httpx.MockTransport(lambda request: httpx.Response(200, content=b"x" * (MAX_IMAGE_BYTES + 1)))
+    with pytest.raises(ImageRejected):
+        fetch_remote_image("https://cdn.example/x.png", transport=big, resolver=public)
+    ok = httpx.MockTransport(lambda request: httpx.Response(200, content=_png()))
+    assert fetch_remote_image("https://cdn.example/x.png", transport=ok, resolver=public) == _png()
+
+
+def test_jpeg_conversion_rejects_garbage_and_decompression_bombs(monkeypatch):
+    assert to_jpeg(_png()).startswith(b"\xff\xd8")
+    with pytest.raises(ImageRejected):
+        to_jpeg(b"not an image")
+    import app.plugins.meta_catalog.image_fetch as module
+
+    monkeypatch.setattr(module, "MAX_IMAGE_PIXELS", 10)
+    with pytest.raises(ImageRejected):
+        to_jpeg(_png((4, 4)))
+
+
+def test_feed_key_with_non_ascii_is_a_404_not_a_500():
+    assert TestClient(app).get("/api/v1/plugins/meta_catalog/feed.csv", params={"key": "é"}).status_code == 404

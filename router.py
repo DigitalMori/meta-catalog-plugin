@@ -1,11 +1,10 @@
 """HTTP adapter of the Meta Catalog plugin, mounted under /api/v1/plugins/meta_catalog."""
 
 from datetime import datetime, timezone
-import io
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-import urllib.request
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -20,11 +19,15 @@ from app.plugins.meta_catalog.core_adapter import (
     category_tree,
     feed_key,
     feed_key_matches,
+    image_signature_matches,
     normalize_collection_ids,
     public_base_url,
 )
 from app.plugins.meta_catalog.feed import FeedExporter
+from app.plugins.meta_catalog.image_fetch import ImageRejected, fetch_remote_image, to_jpeg
 from app.plugins.meta_catalog.repository import BatchRepository, CatalogItemRepository, SyncQueueRepository
+
+logger = logging.getLogger(__name__)
 
 API_PREFIX = "/api/v1/plugins/meta_catalog"
 MANAGE_PERMISSION = "meta_catalog:manage"
@@ -64,7 +67,7 @@ def catalog_feed(key: Optional[str] = Query(None, max_length=128)) -> Response:
 def _load_image_bytes(src: str) -> bytes:
     parsed = urlparse(src)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image URL.")
+        raise ImageRejected("invalid image URL")
     base = public_base_url().rstrip("/")
     if src.startswith(f"{base}/static/"):
         static_root = Path("app/static").resolve()
@@ -72,36 +75,22 @@ def _load_image_bytes(src: str) -> bytes:
         target = (static_root / rel).resolve()
         if target.is_relative_to(static_root) and target.is_file():
             return target.read_bytes()
-    with urllib.request.urlopen(src, timeout=10) as resp:
-        return resp.read()
-
-
-def _to_jpeg(raw: bytes) -> bytes:
-    from PIL import Image
-
-    with Image.open(io.BytesIO(raw)) as img:
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGB", rgba.size, (255, 255, 255))
-            bg.paste(rgba, mask=rgba.split()[3])
-            rgb = bg
-        else:
-            rgb = img.convert("RGB")
-        out = io.BytesIO()
-        rgb.save(out, format="JPEG", quality=90)
-        return out.getvalue()
+    return fetch_remote_image(src)
 
 
 @router.get("/image")
-def catalog_image(src: str = Query(..., max_length=2048)) -> Response:
-    """Convert WebP product images to JPEG on the fly for Meta Commerce / WhatsApp compatibility."""
+def catalog_image(src: str = Query(..., max_length=2048), sig: str = Query("", max_length=128)) -> Response:
+    """Convert WebP product images to JPEG on the fly for Meta Commerce / WhatsApp compatibility.
+
+    Public, but only for source URLs this plugin signed in its own feed: it is not an open image proxy.
+    """
+    if not image_signature_matches(src, sig):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
     try:
-        raw = _load_image_bytes(src)
-        jpeg = _to_jpeg(raw)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Image conversion failed: {exc}") from exc
+        jpeg = to_jpeg(_load_image_bytes(src))
+    except ImageRejected as exc:
+        logger.warning("Meta Catalog image refused (%s): %s", src[:200], exc)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Image conversion failed.") from exc
     return Response(
         content=jpeg,
         media_type="image/jpeg",

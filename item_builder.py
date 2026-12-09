@@ -10,7 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 from app.core.size_rows import dict_rows, effective_variant_stock, is_size_key_name, row_label, to_number
@@ -26,6 +26,8 @@ class CatalogContext:
     base_url: str  # public store address, no trailing slash
     currency: str
     store_name: str
+    # Signs the source URL of the image converter (the endpoint only serves URLs this plugin issued).
+    image_signer: Optional[Callable[[str], str]] = None
 
 
 class _TextExtractor(HTMLParser):
@@ -78,21 +80,23 @@ def _money(amount: float, currency: str) -> str:
     return f"{amount:.2f} {currency}"
 
 
-def _meta_compatible_image_url(url: str, base_url: str) -> str:
+def _meta_compatible_image_url(url: str, ctx: CatalogContext) -> str:
     """Meta Commerce / WhatsApp rejects WebP images; route them through the plugin's JPEG converter."""
     if urlparse(url).path.lower().endswith(".webp"):
-        return f"{base_url}/api/v1/plugins/meta_catalog/image?src={quote(url, safe='')}"
+        link = f"{ctx.base_url}/api/v1/plugins/meta_catalog/image?src={quote(url, safe='')}"
+        return f"{link}&sig={ctx.image_signer(url)}" if ctx.image_signer else link
     return url
 
 
-def _images(product: Any, variant: Any, base_url: str) -> List[str]:
+def _images(product: Any, variant: Any, ctx: CatalogContext) -> List[str]:
+    base_url = ctx.base_url
     variant_candidates = [getattr(variant, "image_url", None), *(getattr(variant, "images", None) or [])]
     product_candidates = [getattr(product, "image_url", None), *(getattr(product, "images", None) or [])]
     urls: List[str] = []
     for candidate in variant_candidates:
         url = absolute_url(candidate, base_url)
         if url:
-            url = _meta_compatible_image_url(url, base_url)
+            url = _meta_compatible_image_url(url, ctx)
             if url not in urls:
                 urls.append(url)
     if urls:
@@ -100,7 +104,7 @@ def _images(product: Any, variant: Any, base_url: str) -> List[str]:
     for candidate in product_candidates:
         url = absolute_url(candidate, base_url)
         if url:
-            url = _meta_compatible_image_url(url, base_url)
+            url = _meta_compatible_image_url(url, ctx)
             if url not in urls:
                 urls.append(url)
     return urls
@@ -189,7 +193,7 @@ def build_items(product: Any, ctx: CatalogContext) -> Dict[str, Dict[str, Any]]:
 
     items: Dict[str, Dict[str, Any]] = {}
     for variant in variants:
-        images = _images(product, variant, ctx.base_url)
+        images = _images(product, variant, ctx)
         if not images:
             continue  # Meta rejects items without an image
         price = float(getattr(variant, "price", None) or product.price or 0.0)

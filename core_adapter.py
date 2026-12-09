@@ -1,12 +1,13 @@
 """The only module of the plugin that touches ZenShop internals (unit of work, settings, products, orders)."""
 
+import hashlib
 import hmac
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.collaborators import get_plugin_manager, order_details_for
 from app.core.config import settings
 from app.core.exceptions import EntityNotFoundError
-from app.core.security import derive_cryptographic_key
+from app.core.security import derive_cryptographic_key, safe_compare
 from app.core.uow import SqlAlchemyUnitOfWork
 from app.db.models import CategoryORM, ProductORM
 from app.plugins.meta_catalog.config import MetaCatalogConfig
@@ -25,7 +26,17 @@ def feed_key() -> str:
 
 
 def feed_key_matches(candidate: Optional[str]) -> bool:
-    return bool(candidate) and hmac.compare_digest(str(candidate), feed_key())
+    return safe_compare(candidate, feed_key())
+
+
+def image_signature(src: str) -> str:
+    """Signature of an image source URL: only URLs signed here are fetched by the image converter."""
+    key = derive_cryptographic_key("meta-catalog-image", length=32)
+    return hmac.new(key, src.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def image_signature_matches(src: str, candidate: Optional[str]) -> bool:
+    return safe_compare(candidate, image_signature(src))
 
 
 def category_tree(session: Any) -> List[Dict[str, Any]]:
@@ -131,6 +142,7 @@ class CoreCatalogGateway:
             base_url=public_base_url(),
             currency=str(getattr(store, "currency", None) or "EUR"),
             store_name=str(getattr(store, "store_name", None) or ""),
+            image_signer=image_signature,
         )
 
     def product(self, uow: Any, product_id: int) -> Optional[Any]:
