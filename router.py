@@ -156,7 +156,7 @@ def admin_collections(
 def admin_sync_all(config: MetaCatalogConfig = Depends(get_catalog_config)) -> Dict[str, int]:
     if not config.api_ready:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Set the catalog ID and the access token first.")
-    return {"queued": runtime.requester().everything()}
+    return {"queued": runtime.requester().everything(force=True)}
 
 
 @router.post("/admin/run", dependencies=[Depends(require_permission(MANAGE_PERMISSION))])

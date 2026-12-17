@@ -103,6 +103,10 @@ class CatalogItemRepository:
             row.last_error = message[:500]
             row.content_hash = ""  # resend on the next sync of this product
 
+    def invalidate_hashes(self) -> None:
+        """Forget what was sent, so the next sync resends every item (Meta then refetches its images)."""
+        self._session.query(MetaCatalogItemORM).update({MetaCatalogItemORM.content_hash: ""}, synchronize_session=False)
+
     def product_ids(self) -> List[int]:
         return [pid for (pid,) in self._session.query(MetaCatalogItemORM.product_id).distinct().all()]
 

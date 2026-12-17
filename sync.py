@@ -88,9 +88,13 @@ class SyncRequester:
         if queued:
             self._on_requested()
 
-    def everything(self) -> int:
+    def everything(self, force: bool = False) -> int:
+        """Queue every product; ``force`` also resends items whose content did not change."""
         with self._gateway.unit_of_work() as uow:
-            ids = set(self._gateway.all_product_ids(uow)) | set(CatalogItemRepository(uow.session).product_ids())
+            items = CatalogItemRepository(uow.session)
+            ids = set(self._gateway.all_product_ids(uow)) | set(items.product_ids())
+            if force and self._gateway.enabled(uow) and self._gateway.config(uow).api_ready:
+                items.invalidate_hashes()
             queued = self._queue(uow, sorted(ids))
         if queued:
             self._on_requested()
