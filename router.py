@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -64,17 +64,29 @@ def catalog_feed(key: Optional[str] = Query(None, max_length=128)) -> Response:
     )
 
 
+def _local_static_file(url_path: str) -> Optional[Path]:
+    """File behind a ``/static/...`` URL, mirroring ZenShop's mounts (uploads live outside ``app/static``)."""
+    import app as app_package
+
+    app_dir = Path(app_package.__file__).resolve().parent
+    rel = unquote(url_path[len("/static/"):])
+    if rel.startswith("uploads/"):
+        root, rel = app_dir.parent / "static" / "uploads", rel[len("uploads/"):]
+    else:
+        root = app_dir / "static"
+    target = (root / rel).resolve()
+    return target if target.is_relative_to(root.resolve()) and target.is_file() else None
+
+
 def _load_image_bytes(src: str) -> bytes:
     parsed = urlparse(src)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ImageRejected("invalid image URL")
     base = public_base_url().rstrip("/")
     if src.startswith(f"{base}/static/"):
-        static_root = Path("app/static").resolve()
-        rel = parsed.path[len("/static/"):]
-        target = (static_root / rel).resolve()
-        if target.is_relative_to(static_root) and target.is_file():
-            return target.read_bytes()
+        local = _local_static_file(parsed.path)
+        if local is not None:
+            return local.read_bytes()
     return fetch_remote_image(src)
 
 
